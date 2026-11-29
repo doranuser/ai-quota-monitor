@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 # paths. Keep readers away from partially-written JSON inside this process.
 _STATE_FILE_LOCK = threading.RLock()
 
-APP_NAME = "AGY Token Monitor"
+APP_NAME = "AI Quota Monitor"
 APP_VERSION = "2.3.0"
 APP_USER_MODEL_ID = "Google.DeepMind.AGYTokenMonitor.HUD.2_1"
 PRICING_TABLE_DATE = "2026-11-23"

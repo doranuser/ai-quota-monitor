@@ -428,6 +428,8 @@ def test_ui_widget():
     assert widget.claude_code_card.isHidden() is False
 
     # 7. Test Drawer Expansion
+    if widget.is_compact:
+        widget.toggle_compact_mode()
     assert widget.is_drawer_expanded is False
     widget.toggle_drawer()
     assert widget.is_drawer_expanded is True
@@ -612,6 +614,8 @@ def test_historical_usage_ledger_and_ticket_theme():
     assert not widget.agy_card.isVisible()
 
     # Expand drawer and verify ticket cards render with real data
+    if widget.is_compact:
+        widget.toggle_compact_mode()
     widget.toggle_drawer()
     assert widget.is_drawer_expanded is True
     assert not widget.ticket_panel.isHidden()

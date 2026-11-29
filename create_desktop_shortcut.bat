@@ -1,8 +1,8 @@
 @echo off
 chcp 65001 >nul
-title 建立 AGY Token Monitor 桌面捷徑
+title 建立 AI Quota Monitor 桌面捷徑
 echo ==================================================
-echo  AGY Token Monitor - 一鍵建立桌面捷徑
+echo  AI Quota Monitor - 一鍵建立桌面捷徑
 echo ==================================================
 
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0create_desktop_shortcut.ps1"
