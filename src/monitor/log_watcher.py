@@ -90,6 +90,9 @@ class LogWatcher(QObject):
         self._codex_last_scan_at: float = 0.0
         self._codex_file_signature: Optional[Tuple[str, int, int]] = None
         self._codex_cached_state: Optional[CodexQuotaState] = None
+        # Optional callable returning the latest CodexRateLimitSnapshot from
+        # `codex app-server` (set by main.py when enabled); applied after the session scan.
+        self.codex_rate_limit_source = None
         self._history_last_scan_at: float = 0.0
         self._history_thread_running: bool = False
         self._synced_file_mtimes: dict = {}
@@ -401,6 +404,18 @@ class LogWatcher(QObject):
         except Exception as exc:
             logger.debug("Codex usage scan skipped: %s", exc)
 
+    def sync_codex_app_server(self, multi_cli: MultiCliQuotaState) -> None:
+        """Apply the latest `codex app-server` rate-limit snapshot when it is newer."""
+        if self.codex_rate_limit_source is None:
+            return
+        try:
+            from .codex_app_server import apply_snapshot
+            snap = self.codex_rate_limit_source()
+            if snap is not None and apply_snapshot(multi_cli.codex, snap):
+                save_multi_cli_state(multi_cli)
+        except Exception as exc:
+            logger.debug("Codex app-server snapshot skipped: %s", exc)
+
     @staticmethod
     def _parse_iso_timestamp(iso_str: Optional[str]) -> Optional[float]:
         """Parse an ISO-8601 UTC timestamp string into Unix epoch seconds."""
@@ -548,6 +563,7 @@ class LogWatcher(QObject):
         self.sync_local_agy_statusline(multi_cli)
         self.sync_local_claude_code_logs(multi_cli)
         self.sync_local_codex_usage(multi_cli)
+        self.sync_codex_app_server(multi_cli)
         self.sync_local_t3_caches(multi_cli)
 
         if not self.current_transcript_path or not self.current_transcript_path.exists():

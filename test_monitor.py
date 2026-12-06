@@ -782,6 +782,143 @@ def test_agy_statusline_passive_sync():
     print("Passive AGY statusLine sync tests passed!")
 
 
+def test_codex_app_server_rate_limits():
+    """codex app-server account/rateLimits/read parsing, window mapping and opt-in wiring."""
+    print("\n[*] Testing Codex app-server rate-limit parsing...")
+    import tempfile
+    from src.monitor import codex_app_server as cas
+    from src.monitor.log_watcher import LogWatcher
+
+    now = 1_800_000_000.0
+    # Shape measured on 2026-12-06: only a 30-day primary window, no secondary
+    result = {
+        "ordinaryUsageAllowed": True,
+        "rateLimits": {
+            "limitId": "codex",
+            "primary": {"usedPercent": 1, "windowDurationMins": 43200, "resetsAt": int(now) + 86400},
+            "secondary": None,
+            "credits": {"hasCredits": False, "unlimited": False, "balance": None},
+            "planType": "plus",
+        },
+        "rateLimitResetCredits": {"availableCount": 2, "credits": []},
+    }
+    snap = cas.parse_rate_limits_result(result, fetched_at=now)
+    assert snap is not None and len(snap.windows) == 1
+    assert snap.plan_type == "plus" and snap.reset_credits_available == 2
+
+    state = create_default_multi_cli_state().codex
+    state.five_hour.last_synced_time = 0.0
+    state.weekly.last_synced_time = 0.0
+    assert cas.apply_snapshot(state, snap, now=now)
+    assert abs(state.weekly.percent - 99.0) < 0.01          # 30-day window → long window
+    assert state.weekly.name == "30-Day Window"
+    assert state.weekly.initial_reset_seconds == 86400
+    assert abs(state.five_hour.percent - 100.0) < 0.01       # untouched
+    assert state.plan_type == "plus" and state.auto_detected
+
+    # Same snapshot again → older than last sync, not re-applied
+    assert not cas.apply_snapshot(state, snap, now=now + 5)
+
+    # 5h + weekly windows map by duration, regardless of primary/secondary order
+    result2 = {"rateLimits": {
+        "primary": {"usedPercent": 40, "windowDurationMins": 10080, "resetsAt": int(now) + 3600},
+        "secondary": {"usedPercent": 25.5, "windowDurationMins": 300, "resetsAt": int(now) + 600},
+    }}
+    snap2 = cas.parse_rate_limits_result(result2, fetched_at=now + 10)
+    st2 = create_default_multi_cli_state().codex
+    st2.five_hour.last_synced_time = 0.0
+    st2.weekly.last_synced_time = 0.0
+    assert cas.apply_snapshot(st2, snap2, now=now + 10)
+    assert abs(st2.five_hour.percent - 74.5) < 0.01 and st2.five_hour.initial_reset_seconds == 590
+    assert abs(st2.weekly.percent - 60.0) < 0.01
+
+    # Unusable responses
+    assert cas.parse_rate_limits_result(None, now) is None
+    assert cas.parse_rate_limits_result({"rateLimits": {"primary": None}}, now) is None
+    # Fallback to rateLimitsByLimitId
+    snap3 = cas.parse_rate_limits_result({"rateLimitsByLimitId": {"codex": result["rateLimits"]}}, now)
+    assert snap3 is not None and snap3.windows[0].window_minutes == 43200
+
+    # Never picks a .cmd shim; missing native exe → None
+    with tempfile.TemporaryDirectory() as tmp:
+        assert cas.find_native_codex(appdata=tmp) is None
+        if sys.platform == "win32":
+            native = Path(tmp) / "npm" / cas._NATIVE_REL
+            native.parent.mkdir(parents=True)
+            native.write_bytes(b"")
+            assert cas.find_native_codex(appdata=tmp) == str(native)
+
+    # Opt-in: disabled by default → no poller
+    assert cas.create_poller_from_settings({}) is None
+    assert cas.create_poller_from_settings({"codex_app_server_enabled": False}) is None
+
+    # LogWatcher applies the snapshot from its source callable
+    watcher = LogWatcher()
+    m_state = create_default_multi_cli_state()
+    m_state.codex.weekly.last_synced_time = 0.0
+    snap_now = cas.parse_rate_limits_result(result, fetched_at=time.time())
+    watcher.codex_rate_limit_source = lambda: snap_now
+    watcher.sync_codex_app_server(m_state)
+    assert abs(m_state.codex.weekly.percent - 99.0) < 0.01
+
+    print("Codex app-server rate-limit tests passed!")
+
+
+def test_quota_forecast():
+    """Run-out forecast: linear burn, reset clears history, no forecast cases, one-time warning."""
+    print("\n[*] Testing quota run-out forecast...")
+    from src.monitor.forecast import QuotaForecaster, WARN_LEAD_S
+
+    t0 = 1_800_000_000.0
+    f = QuotaForecaster()
+    # 5h window burning 1% per minute from 80% for 20 minutes → 60% left → ~60 minutes to empty
+    for i in range(21):
+        f.record("c5h", 80.0 - i, t0 + i * 60)
+    now = t0 + 20 * 60
+    eta = f.seconds_until_empty("c5h", now)
+    assert eta is not None and abs(eta - 3600) < 1, eta
+    # Resets in 30 minutes → resets before running out → no forecast
+    assert f.seconds_until_empty("c5h", now, reset_in_s=1800) is None
+    assert f.seconds_until_empty("c5h", now, reset_in_s=7200) is not None
+
+    # Warning only below 45 minutes, and only once per cycle
+    assert f.due_warning("c5h", now) is None                    # 60 min left
+    for i in range(21, 41):
+        f.record("c5h", 80.0 - i, t0 + i * 60)                  # down to 40%
+    now = t0 + 40 * 60
+    assert f.seconds_until_empty("c5h", now) <= WARN_LEAD_S
+    assert f.due_warning("c5h", now) is not None
+    assert f.due_warning("c5h", now + 1) is None                # not again
+
+    # Reset (remaining jumps up) clears samples and the warning flag
+    f.record("c5h", 100.0, now + 60)
+    assert f.seconds_until_empty("c5h", now + 60) is None
+    for i in range(1, 50):
+        f.record("c5h", 100.0 - 2 * i, now + 60 + i * 60)
+    assert f.due_warning("c5h", now + 60 + 49 * 60) is not None  # can warn again in new cycle
+
+    # Flat usage → no forecast; too little history → no forecast
+    g = QuotaForecaster()
+    for i in range(30):
+        g.record("flat", 70.0, t0 + i * 60)
+    assert g.seconds_until_empty("flat", t0 + 29 * 60) is None
+    g.record("short", 50.0, t0)
+    g.record("short", 49.0, t0 + 120)
+    assert g.seconds_until_empty("short", t0 + 120) is None     # span < 5 min
+
+    # Short windows only look back 1 hour; long windows 6 hours
+    h = QuotaForecaster()
+    h.record("wk", 90.0, t0, long_window=True)
+    h.record("wk", 87.0, t0 + 3 * 3600, long_window=True)       # 1% per hour
+    eta_wk = h.seconds_until_empty("wk", t0 + 3 * 3600)
+    assert eta_wk is not None and abs(eta_wk - 87 * 3600) < 1
+    h.record("s", 90.0, t0)
+    h.record("s", 87.0, t0 + 2 * 3600)
+    assert h.seconds_until_empty("s", t0 + 2 * 3600) is None    # old sample dropped
+
+    print("Quota run-out forecast tests passed!")
+
+
 if __name__ == "__main__":
     print(f"Running tests for {APP_NAME} v{APP_VERSION} (Multi-CLI Edition)...")
     backup_settings = load_settings()
@@ -799,6 +936,8 @@ if __name__ == "__main__":
         test_periodic_stats_preserves_active_cli()
         test_historical_usage_ledger_and_ticket_theme()
         test_agy_statusline_passive_sync()
+        test_codex_app_server_rate_limits()
+        test_quota_forecast()
         print("========================================")
         print("ALL TESTS PASSED SUCCESSFULLY (100%)!")
         print("========================================")

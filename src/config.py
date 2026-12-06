@@ -168,6 +168,10 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "is_compact": False,
     "custom_brain_dir": "",
     "refresh_interval_ms": 1000,
+    # Codex 官方 `codex app-server` 額度查詢（src/monitor/codex_app_server.py）。
+    # 預設關閉：會定期啟動 codex.exe，確認不會跳視窗後再開啟。
+    "codex_app_server_enabled": False,
+    "codex_app_server_interval_s": 300,
     "daily_budget_tokens": 5_000_000,
     "daily_budget_usd": 2.00,
     "alerts_enabled": True,

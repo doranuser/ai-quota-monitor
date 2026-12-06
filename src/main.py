@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import signal
 import sys
+import time
 from typing import Set
 
 # Add project root to sys.path
@@ -424,6 +425,15 @@ def main():
     brain_dir = Path(custom_brain) if custom_brain else None
 
     watcher = LogWatcher(brain_dir=brain_dir)
+
+    # Codex official quota via `codex app-server` (opt-in: settings["codex_app_server_enabled"])
+    from src.monitor.codex_app_server import create_poller_from_settings
+    codex_poller = create_poller_from_settings(settings)
+    if codex_poller is not None:
+        watcher.codex_rate_limit_source = codex_poller.latest
+        codex_poller.start()
+        logger.info("Codex app-server quota polling enabled (every %ss).", codex_poller.interval_s)
+
     rescan_action.triggered.connect(watcher.check_updates)
     capsule.request_rescan.connect(watcher.check_updates)
     capsule.request_exit.connect(app.quit)
@@ -431,11 +441,58 @@ def main():
     capsule.request_reset_daily.connect(alert_mgr.reset_daily)
     watcher.session_changed.connect(lambda sid, path: alert_mgr.reset_session(sid))
 
+    # Run-out forecast (src/monitor/forecast.py): in-memory samples, tray hint + one warning per cycle
+    from src.monitor.forecast import QuotaForecaster
+    forecaster = QuotaForecaster()
+
+    def forecast_windows(multi):
+        """(label, QuotaWindow, long_window) for enabled CLIs."""
+        out = []
+        if CLI_AGY in multi.enabled_clis:
+            out += [("AGY Gemini 5h", multi.agy.gemini.five_hour, False),
+                    ("AGY Claude/GPT 5h", multi.agy.claude_gpt.five_hour, False)]
+        if CLI_CLAUDE_CODE in multi.enabled_clis:
+            out += [("Claude 5h", multi.claude.five_hour, False),
+                    ("Claude 7d", multi.claude.monthly_budget, True)]
+        if CLI_CODEX in multi.enabled_clis:
+            out += [("Codex 5h", multi.codex.five_hour, False),
+                    ("Codex " + multi.codex.weekly.name.replace(" Window", ""), multi.codex.weekly, True)]
+        if CLI_COPILOT in multi.enabled_clis:
+            out += [("Copilot", multi.copilot.premium_requests, True)]
+        return out
+
+    def update_forecast(multi) -> list:
+        """Record samples, fire one-time warnings, return tray hint lines."""
+        now = time.time()
+        lines = []
+        alerts_on = load_settings().get("alerts_enabled", True)
+        for label, win, long_window in forecast_windows(multi):
+            forecaster.record(label, win.percent, now, long_window=long_window)
+            reset_in = win.get_remaining_seconds(now)
+            eta = forecaster.seconds_until_empty(label, now, reset_in)
+            if eta is None:
+                continue
+            lines.append(f"• 預測用完：{label} ≈{time.strftime('%H:%M', time.localtime(now + eta))}")
+            if alerts_on and forecaster.due_warning(label, now, reset_in) is not None:
+                tray_icon.showMessage(
+                    f"{label} 預計 {int(eta // 60)} 分鐘內用完",
+                    f"照最近的速度，約 {time.strftime('%H:%M', time.localtime(now + eta))} 用完"
+                    f"（重置倒數 {win.formatted_countdown(now)}）。",
+                    QSystemTrayIcon.MessageIcon.Warning,
+                    8000,
+                )
+        return lines
+
     def on_stats_updated(stats: SessionTokenStats):
         capsule.update_stats(stats)
         alert_mgr.check_and_notify(stats, tray_icon)
 
         multi = stats.multi_cli
+        try:
+            forecast_lines = update_forecast(multi)
+        except Exception as exc:
+            logger.debug("Forecast skipped: %s", exc)
+            forecast_lines = []
         g_5h = multi.agy.gemini.five_hour
         cop_prem = multi.copilot.premium_requests
         cc_5h = multi.claude.five_hour
@@ -449,6 +506,8 @@ def main():
             f"• CODEX: 5h {codex_5h.percent:.1f}% ({codex_5h.formatted_countdown()})\n"
             f"• 當前主視窗: {multi.get_active_display_name()}"
         )
+        if forecast_lines:
+            tray_tip += "\n" + "\n".join(forecast_lines)
         tray_icon.setToolTip(tray_tip)
 
     watcher.stats_updated.connect(on_stats_updated)
@@ -484,6 +543,8 @@ def main():
     # Graceful shutdown cleanup
     def cleanup():
         logger.info("Stopping watcher and poller, exiting...")
+        if codex_poller is not None:
+            codex_poller.stop()
         poller.stop()
         poller.wait(3000)
         watcher.stop()
