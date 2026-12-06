@@ -1,5 +1,6 @@
 """
 Generates high-resolution Swiss Precision Dark Titanium HUD icons (app.ico and icon.png).
+Multi-AI quota design: four colored ring gauges + four quota bars (no text).
 Packs multi-size PNG frames into a native multi-resolution Windows ICO (256, 128, 64, 48, 32, 16).
 """
 
@@ -8,12 +9,10 @@ from pathlib import Path
 import struct
 import sys
 
-from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRectF, Qt
+from PySide6.QtCore import QBuffer, QIODevice, QRectF, Qt
 from PySide6.QtGui import (
     QBrush,
     QColor,
-    QFont,
-    QFontMetrics,
     QImage,
     QLinearGradient,
     QPainter,
@@ -56,74 +55,72 @@ def draw_hud_icon(size: int) -> QImage:
     painter.setBrush(Qt.BrushStyle.NoBrush)
     painter.drawPath(bg_path)
 
-    # 2. Outer Subtle Multi-Arc HUD Meter (Emerald, Iris, Blue)
+    # Multi-AI design (2026-12-06): the app monitors several AIs, so the icon no longer says
+    # "AGY". Four ring gauges + four quota bars, one per monitored AI, in the same accent
+    # colors as CLI_THEME_COLORS (src/monitor/multi_cli_parser.py). No text: stays legible
+    # at 16 px and does not depend on fonts (offscreen rendering has none).
+    ai_colors = [
+        QColor("#00e599"),  # AGY (Electric Emerald)
+        QColor("#e57b39"),  # Claude Code (Warm Terracotta)
+        QColor("#58a6ff"),  # Copilot (Electric Blue)
+        QColor("#a855f7"),  # Codex / combined (Vivid Violet; OpenAI green is too close to AGY)
+    ]
+    fills = [0.82, 0.58, 0.70, 0.40]  # illustrative remaining quota per gauge
+
     center_x = s / 2.0
     center_y = s / 2.0
-    ring_radius = s * 0.36
+    small = size <= 32
+
+    # 2. Outer ring: four quadrant gauges (dim track + bright remaining arc)
+    ring_radius = s * (0.34 if small else 0.355)
+    ring_width = max(1.6, s * (0.075 if small else 0.055))
     ring_rect = QRectF(center_x - ring_radius, center_y - ring_radius, ring_radius * 2, ring_radius * 2)
+    gap_deg = 14 if small else 12
+    span_deg = 90 - gap_deg
+    for i, (color, fill) in enumerate(zip(ai_colors, fills)):
+        # Quadrants start at top (90°) and go clockwise: top-right, bottom-right, ...
+        start = 90 - i * 90 - gap_deg / 2.0
+        track = QColor(color)
+        track.setAlpha(55)
+        pen = QPen(track, ring_width)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.drawArc(ring_rect, int(start * 16), int(-span_deg * 16))
+        if not small:
+            pen = QPen(color, ring_width)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            painter.drawArc(ring_rect, int(start * 16), int(-span_deg * fill * 16))
+        else:
+            pen = QPen(color, ring_width)
+            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+            painter.setPen(pen)
+            painter.drawArc(ring_rect, int(start * 16), int(-span_deg * 16))
 
-    # Track
-    track_pen = QPen(QColor(255, 255, 255, 18), max(1.5, s * 0.045))
-    track_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-    painter.setPen(track_pen)
-    painter.drawArc(ring_rect, 0, 360 * 16)
-
-    # Arc 1: Electric Emerald (#00e599 - AGY)
-    emerald_pen = QPen(QColor(0, 229, 153), max(1.5, s * 0.045))
-    emerald_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-    painter.setPen(emerald_pen)
-    painter.drawArc(ring_rect, 45 * 16, 120 * 16)
-
-    # Arc 2: Deep Iris (#7b61ff - Claude)
-    iris_pen = QPen(QColor(123, 97, 255), max(1.5, s * 0.045))
-    iris_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-    painter.setPen(iris_pen)
-    painter.drawArc(ring_rect, 195 * 16, 90 * 16)
-
-    # Arc 3: Copilot Blue (#58a6ff - Copilot)
-    blue_pen = QPen(QColor(88, 166, 255), max(1.5, s * 0.045))
-    blue_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-    painter.setPen(blue_pen)
-    painter.drawArc(ring_rect, 305 * 16, 75 * 16)
-
-    # 3. Geometric Center Quad Matrix Dots
-    dot_radius = max(1.2, s * 0.028)
-    offset = s * 0.13
-
-    # Top-Left: Emerald (AGY)
+    # 3. Center: four rounded quota bars (bar chart), one per AI.
+    #    At 16 px the bars blur into a blob, so only the colored ring is drawn.
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QBrush(QColor(0, 229, 153)))
-    painter.drawEllipse(QPointF(center_x - offset, center_y - offset), dot_radius, dot_radius)
-
-    # Top-Right: Iris (Claude)
-    painter.setBrush(QBrush(QColor(123, 97, 255)))
-    painter.drawEllipse(QPointF(center_x + offset, center_y - offset), dot_radius, dot_radius)
-
-    # Bottom-Left: Copilot Blue
-    painter.setBrush(QBrush(QColor(88, 166, 255)))
-    painter.drawEllipse(QPointF(center_x - offset, center_y + offset), dot_radius, dot_radius)
-
-    # Bottom-Right: Warm Amber
-    painter.setBrush(QBrush(QColor(245, 166, 35)))
-    painter.drawEllipse(QPointF(center_x + offset, center_y + offset), dot_radius, dot_radius)
-
-    # 4. Center High-Precision Typography "AGY"
-    if size >= 32:
-        font_size = int(s * 0.22)
-        font = QFont("Segoe UI Variable Display", font_size, QFont.Weight.Black)
-        font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
-        painter.setFont(font)
-        painter.setPen(QColor(240, 242, 245))  # Pure Bone #F0F2F5
-
-        fm = QFontMetrics(font)
-        text = "AGY"
-        tw = fm.horizontalAdvance(text)
-        th = fm.capHeight()
-        painter.drawText(QPointF(center_x - tw / 2.0, center_y + th / 2.0 - s * 0.01), text)
-    else:
-        # Center micro core dot
-        painter.setBrush(QBrush(QColor(240, 242, 245)))
-        painter.drawEllipse(QPointF(center_x, center_y), dot_radius * 1.4, dot_radius * 1.4)
+    if size <= 16:
+        painter.end()
+        return img
+    bar_area_w = s * (0.34 if small else 0.36)
+    bar_area_h = s * (0.30 if small else 0.32)
+    n = len(ai_colors)
+    gap = bar_area_w * (0.16 if small else 0.18)
+    bar_w = (bar_area_w - gap * (n - 1)) / n
+    base_y = center_y + bar_area_h / 2.0
+    left = center_x - bar_area_w / 2.0
+    heights = [0.62, 1.0, 0.78, 0.45]
+    for i, (color, h) in enumerate(zip(ai_colors, heights)):
+        x = left + i * (bar_w + gap)
+        bh = bar_area_h * h
+        r = min(bar_w / 2.0, s * 0.02)
+        if not small:
+            track = QColor(255, 255, 255, 22)
+            painter.setBrush(QBrush(track))
+            painter.drawRoundedRect(QRectF(x, base_y - bar_area_h, bar_w, bar_area_h), r, r)
+        painter.setBrush(QBrush(color))
+        painter.drawRoundedRect(QRectF(x, base_y - bh, bar_w, bh), r, r)
 
     painter.end()
     return img

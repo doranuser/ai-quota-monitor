@@ -8,12 +8,40 @@ $IconPath = Join-Path $ProjectRoot "src\assets\app.ico"
 $MainScript = Join-Path $ProjectRoot "src\main.py"
 $DesktopPath = [Environment]::GetFolderPath("Desktop")
 $ShortcutPath = Join-Path $DesktopPath "AI Quota Monitor.lnk"
-$LegacyShortcutPath = Join-Path $DesktopPath "AGY Quota Monitor.lnk"
+$LegacyShortcutPath = Join-Path $DesktopPath "Token Quota Monitor.lnk"
+# 2026-12-06 改名（監控對象已不只 AGY）：舊捷徑直接改名沿用，不另建一份、也不刪檔
+$RenamedFromPath = Join-Path $DesktopPath "AGY Quota Monitor.lnk"
+if ((Test-Path $RenamedFromPath) -and -not (Test-Path $ShortcutPath)) {
+    Rename-Item -LiteralPath $RenamedFromPath -NewName "AI Quota Monitor.lnk"
+} elseif (Test-Path $RenamedFromPath) {
+    Write-Host "[INFO] 桌面同時有舊的「AGY Quota Monitor」捷徑，可自行刪除" -ForegroundColor Yellow
+}
 
 # Locate pythonw.exe
-$PythonExe = (Get-Command python.exe -ErrorAction SilentlyContinue).Source
+# 不可只取 PATH 上第一個 python.exe：多版本並存時（如 PATH 為 3.12、PySide6 裝在 3.13）
+# 捷徑會指向缺依賴的版本而無法啟動。依序檢查 py launcher 列出的直譯器與 PATH 上的 python，
+# 取第一個能 import PySide6 與 watchdog 的版本。
+$Candidates = @()
+if (Get-Command py.exe -ErrorAction SilentlyContinue) {
+    $Candidates += (& py.exe -0p 2>$null) | ForEach-Object {
+        if ($_ -match '([A-Za-z]:\\.*python\.exe)\s*$') { $Matches[1] }
+    }
+}
+$Candidates += (Get-Command python.exe -All -ErrorAction SilentlyContinue).Source
+$PythonExe = $null
+foreach ($Candidate in ($Candidates | Where-Object { $_ } | Select-Object -Unique)) {
+    & $Candidate -c "import PySide6, watchdog" 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        $PythonExe = $Candidate
+        break
+    }
+}
 if (-not $PythonExe) {
-    $PythonExe = "python.exe"
+    Write-Host "[WARN] 找不到已安裝 PySide6 與 watchdog 的 Python，改用 PATH 上的 python.exe（請先 pip install -r requirements.txt）" -ForegroundColor Yellow
+    $PythonExe = (Get-Command python.exe -ErrorAction SilentlyContinue).Source
+    if (-not $PythonExe) {
+        $PythonExe = "python.exe"
+    }
 }
 
 $PythonwExe = $PythonExe -replace 'python\.exe$', 'pythonw.exe'

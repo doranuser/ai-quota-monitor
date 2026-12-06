@@ -372,7 +372,7 @@ def main():
             cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if sys.platform == "win32" else 0
             subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps_script)], capture_output=True, creationflags=cflags)
             from PySide6.QtWidgets import QMessageBox
-            QMessageBox.information(capsule, "桌面捷徑", "已在桌面成功建立「AGY Quota Monitor」專屬圖示捷徑！")
+            QMessageBox.information(capsule, "桌面捷徑", "已在桌面成功建立「AI Quota Monitor」專屬圖示捷徑！")
     shortcut_action.triggered.connect(on_create_shortcut)
 
     budget_action = tray_menu.addAction("修改每日總配額/預算...")
