@@ -457,71 +457,19 @@ def main():
     capsule.show()
     QTimer.singleShot(30, lambda: watcher.start(interval_ms=settings.get("refresh_interval_ms", 1000)))
 
-    # ── Adaptive Poller ──────────────────────────────────────────────────────
+    # ── AGY statusLine watcher (passive; never runs `agy -p /usage`) ─────────
+    # Quota values are applied by LogWatcher.sync_local_agy_statusline(); this
+    # thread only reports payload freshness and answers SYNC NOW re-checks.
     poller = AdaptivePoller()
-
-    def on_usage_updated(raw_text: str) -> None:
-        """Parse the raw /usage text and push the new quota state into the UI."""
-        try:
-            from src.monitor.quota_parser import UsageParser
-            from src.config import save_multi_cli_state
-            capsule.multi_cli.agy = UsageParser.parse(raw_text, capsule.multi_cli.agy)
-            capsule.dual_quota = capsule.multi_cli.agy
-            save_multi_cli_state(capsule.multi_cli)
-            if hasattr(capsule, "refresh_ui"):
-                capsule.refresh_ui()
-            elif capsule.current_stats:
-                capsule.current_stats.multi_cli = capsule.multi_cli
-                capsule.current_stats.dual_quota = capsule.multi_cli.agy
-                capsule.update_stats(capsule.current_stats)
-            else:
-                capsule._update_drawer_ui()
-            if hasattr(capsule, "on_sync_finished"):
-                capsule.on_sync_finished(True)
-            logger.info("Adaptive poller synced /usage successfully.")
-        except Exception as exc:
-            logger.error("Failed to parse auto-synced /usage output: %s", exc)
-            if hasattr(capsule, "on_sync_finished"):
-                capsule.on_sync_finished(False)
 
     def on_sync_status(status: str) -> None:
         """Push the sync status string to the drawer status bar."""
         if hasattr(capsule, "set_sync_status"):
             capsule.set_sync_status(status)
 
-    def on_sync_failed(count: int) -> None:
-        if hasattr(capsule, "on_sync_finished"):
-            capsule.on_sync_finished(False)
-        if count >= AdaptivePoller.MAX_FAILURES:
-            tray_icon.showMessage(
-                APP_NAME,
-                f"AUTO-SYNC FAILED {count} times. Switching to manual mode.\nUse SYNC /usage in the widget.",
-                QSystemTrayIcon.MessageIcon.Warning,
-                5000,
-            )
-
-    def on_stats_for_poller(stats: SessionTokenStats) -> None:
-        """Feed current quota health to the poller so it can adjust interval."""
-        try:
-            multi = stats.multi_cli
-            pcts = [
-                multi.agy.gemini.five_hour.percent,
-                multi.agy.claude_gpt.five_hour.percent,
-                multi.copilot.premium_requests.percent,
-                multi.claude.five_hour.percent,
-                multi.codex.five_hour.percent,
-            ]
-            min_pct = min(pcts)
-            poller.update_state(min_pct, is_active=stats.is_generating)
-        except Exception:
-            pass
-
-    poller.usage_updated.connect(on_usage_updated)
     poller.sync_status.connect(on_sync_status)
-    poller.sync_failed.connect(on_sync_failed)
-    if hasattr(poller, "sync_completed") and hasattr(capsule, "on_sync_finished"):
+    if hasattr(capsule, "on_sync_finished"):
         poller.sync_completed.connect(capsule.on_sync_finished)
-    watcher.stats_updated.connect(on_stats_for_poller)
     capsule.request_rescan.connect(poller.force_sync)
 
     # Wire SYNC NOW button (if capsule exposes force_sync signal)
@@ -529,16 +477,8 @@ def main():
         capsule.request_force_sync.connect(poller.force_sync)
 
     poller.start()
-
-    # Emit initial auto-sync availability status
-    if AGY_EXECUTABLE:
-        if hasattr(capsule, "set_sync_status"):
-            capsule.set_sync_status("AUTO-SYNC ON  |  Starting first sync...")
-        logger.info("Auto-sync enabled. agy found at: %s", AGY_EXECUTABLE)
-    else:
-        if hasattr(capsule, "set_sync_status"):
-            capsule.set_sync_status("AUTO-SYNC UNAVAILABLE  |  [ FALLBACK SYNC AVAILABLE ]")
-        logger.warning("agy not found in PATH. Auto-sync disabled.")
+    if not AGY_EXECUTABLE:
+        logger.info("agy not found; AGY quota will only update once agy's statusLine runs.")
     # ─────────────────────────────────────────────────────────────────────────
 
     # Graceful shutdown cleanup

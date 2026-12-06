@@ -729,6 +729,59 @@ def test_historical_usage_ledger_and_ticket_theme():
     print("Historical usage ledger and Retro Ticket Card theme tests passed!")
 
 
+def test_agy_statusline_passive_sync():
+    """AGY quota comes only from the statusLine payload; agy is never executed."""
+    print("\n[*] Testing passive AGY statusLine sync (no 'agy -p /usage')...")
+    import tempfile
+    import src.monitor.cli_runner as cli_runner
+    import src.monitor.adaptive_poller as poller_mod
+    from src.monitor.adaptive_poller import AdaptivePoller
+    from src.monitor.log_watcher import LogWatcher
+
+    # The /usage runner must be gone, and the watcher must not spawn processes
+    assert not hasattr(cli_runner, "run_agy_usage")
+    assert not hasattr(poller_mod, "subprocess")
+
+    # Status text
+    assert "WAITING FOR agy" in AdaptivePoller.format_status(False, None)
+    assert "just now" in AdaptivePoller.format_status(True, 1000.0, now=1005.0)
+    assert "2m ago" in AdaptivePoller.format_status(True, 1000.0, now=1120.0)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        payload_path = Path(tmpdir) / "last_statusline_payload.json"
+
+        # Missing file → SYNC NOW reports failure, no crash
+        p = AdaptivePoller(payload_path=payload_path)
+        assert p._payload_mtime() is None
+
+        # Payload in the format statusline.js writes (gemini-* / 3p-* buckets)
+        payload_path.write_text(json.dumps({
+            "captured_at": int(time.time()),
+            "plan_tier": "Google AI Pro",
+            "quota": {
+                "gemini-5h": {"remaining_fraction": 0.861, "reset_in_seconds": 7200},
+                "gemini-weekly": {"remaining_fraction": 0.93, "reset_in_seconds": 300000},
+                "3p-5h": {"remaining_fraction": 1, "reset_in_seconds": 0, "reset_time": "1970-01-01T00:00:00Z"},
+                "3p-weekly": {"remaining_fraction": 0.5, "reset_in_seconds": 86400},
+            },
+        }), encoding="utf-8")
+        assert p._payload_mtime() is not None
+
+        watcher = LogWatcher()
+        watcher.agy_statusline_payload = payload_path
+        m_state = create_default_multi_cli_state()
+        m_state.agy.last_updated = 0.0
+        watcher.sync_local_agy_statusline(m_state)
+        assert abs(m_state.agy.gemini.five_hour.percent - 86.1) < 0.01
+        assert abs(m_state.agy.gemini.weekly.percent - 93.0) < 0.01
+        assert abs(m_state.agy.claude_gpt.five_hour.percent - 100.0) < 0.01
+        assert m_state.agy.claude_gpt.five_hour.initial_reset_seconds == 0  # unused bucket (1970)
+        assert abs(m_state.agy.claude_gpt.weekly.percent - 50.0) < 0.01
+        assert 7100 <= m_state.agy.gemini.five_hour.initial_reset_seconds <= 7200
+
+    print("Passive AGY statusLine sync tests passed!")
+
+
 if __name__ == "__main__":
     print(f"Running tests for {APP_NAME} v{APP_VERSION} (Multi-CLI Edition)...")
     backup_settings = load_settings()
@@ -745,6 +798,7 @@ if __name__ == "__main__":
         test_sync_button_timeout_recovery()
         test_periodic_stats_preserves_active_cli()
         test_historical_usage_ledger_and_ticket_theme()
+        test_agy_statusline_passive_sync()
         print("========================================")
         print("ALL TESTS PASSED SUCCESSFULLY (100%)!")
         print("========================================")

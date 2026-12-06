@@ -1,0 +1,2 @@
+{"enabled": true, "timeout": 300,
+ "commands": [["py", "-3.13", "test_monitor.py"]]}

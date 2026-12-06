@@ -1,15 +1,11 @@
 """
-CLI Runner: Auto-detects the 'agy' command and executes '/usage' safely
-in a background thread without blocking the UI.
+CLI Runner: Auto-detects the 'agy' command (detection only — it is never executed).
 """
 
 import logging
 import shutil
-import subprocess
 from pathlib import Path
 from typing import Optional
-
-import sys
 
 logger = logging.getLogger(__name__)
 
@@ -45,43 +41,7 @@ def find_agy_executable() -> Optional[str]:
 
 AGY_EXECUTABLE: Optional[str] = find_agy_executable()
 
-
-def run_agy_usage(timeout: int = 10) -> Optional[str]:
-    """
-    Execute 'agy -p /usage' completely invisibly in background with zero window popups.
-    Uses CREATE_NO_WINDOW and STARTUPINFO(SW_HIDE) on Windows.
-    """
-    global AGY_EXECUTABLE
-    if not AGY_EXECUTABLE or not Path(AGY_EXECUTABLE).exists():
-        AGY_EXECUTABLE = find_agy_executable()
-    if not AGY_EXECUTABLE:
-        logger.warning("agy executable not found. Cannot auto-sync.")
-        return None
-
-    creationflags = 0
-    startupinfo = None
-    if sys.platform == "win32":
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-        startupinfo = subprocess.STARTUPINFO()
-        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startupinfo.wShowWindow = 0  # SW_HIDE
-
-    try:
-        result = subprocess.run(
-            [AGY_EXECUTABLE, "-p", "/usage"],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            creationflags=creationflags,
-            startupinfo=startupinfo,
-        )
-        if result.returncode == 0 and result.stdout.strip():
-            return result.stdout.strip()
-        logger.warning("agy /usage returned non-zero or empty: %s", result.stderr[:200])
-        return None
-    except subprocess.TimeoutExpired:
-        logger.error("agy /usage timed out after %ss", timeout)
-        return None
-    except Exception as exc:
-        logger.error("Failed to run agy /usage: %s", exc)
-        return None
+# NOTE (2026-12-06): run_agy_usage() ('agy -p /usage') was removed. Every call booted a full
+# agy plus its MCP children (cmd /c npx, node, wsl), which popped console windows and
+# disturbed the user. AGY quota now comes passively from agy's statusLine payload
+# (~/.gemini/antigravity-cli/last_statusline_payload.json, written by statusline.js).
